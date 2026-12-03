@@ -750,11 +750,16 @@ nonisolated struct QQMusicClient: @unchecked Sendable {
             method: "GetLoginUserInfo",
             parameter: [:]
         )
+        // 用户资料在 `data.info` 里；顶层只有访客字段。
+        let info = Self.dictionary(data["info"]) ?? data
         return (
-            Self.string(data["nick"])
-                ?? Self.string(data["nickname"])
-                ?? Self.string(data["name"]),
-            Self.string(data["headurl"])
+            Self.string(info["nick"])
+                ?? Self.string(data["nick"])
+                ?? Self.string(info["nickname"])
+                ?? Self.string(data["nickname"]),
+            Self.string(info["logo"])
+                ?? Self.string(info["ifpicurl"])
+                ?? Self.string(data["headurl"])
                 ?? Self.string(data["headUrl"])
                 ?? Self.string(data["avatar"])
         )
@@ -762,9 +767,8 @@ nonisolated struct QQMusicClient: @unchecked Sendable {
 
     /// 会话是否真的带着账号身份。
     ///
-    /// 续期出来的空会话对 `GetLoginUserInfo` 也返回 code 0，但只有访客
-    /// 字段，没有 uin / 昵称 / 头像；此时界面应当提示重新登录，而不是
-    /// 展示一个空音乐库。
+    /// 作废的会话对 `GetLoginUserInfo` 也返回 code 0，但 `data.info` 为空或
+    /// 没有昵称/头像；此时界面应当提示重新登录，而不是展示一个空音乐库。
     func accountSessionIsAuthenticated() async throws -> Bool {
         _ = try requireCredential()
         let data = try await authenticatedCall(
@@ -772,13 +776,16 @@ nonisolated struct QQMusicClient: @unchecked Sendable {
             method: "GetLoginUserInfo",
             parameter: [:]
         )
+        let info = Self.dictionary(data["info"]) ?? [:]
         let identityKeys = [
             "uin", "musicid", "musicId", "nick", "nickname",
-            "headurl", "headUrl", "avatar",
+            "headurl", "headUrl", "avatar", "logo", "ifpicurl",
         ]
-        return identityKeys.contains { key in
-            guard let value = Self.string(data[key]) else { return false }
-            return !value.isEmpty
+        return [info, data].contains { source in
+            identityKeys.contains { key in
+                guard let value = Self.string(source[key]) else { return false }
+                return !value.isEmpty
+            }
         }
     }
 
