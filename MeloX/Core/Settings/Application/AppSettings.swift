@@ -270,6 +270,8 @@ final class AppSettings {
         static let automaticallyCachesFrequentlyPlayedSongs = "automaticallyCachesFrequentlyPlayedSongs"
         static let automaticCachePlaybackThreshold = "automaticCachePlaybackThreshold"
         static let automaticCacheQuality = "automaticCacheQuality"
+        static let qqDeviceGUID = "qqDeviceGUID"
+        static let qqDeviceQIMEI36 = "qqDeviceQIMEI36"
     }
 
     var hasCompletedOnboarding: Bool {
@@ -286,6 +288,10 @@ final class AppSettings {
     }
 
     private(set) var qqCredential: QQCredential = .empty
+
+    /// 登录、刷新与接口请求共用的设备标识，首次启动生成后持久保存。
+    private(set) var qqDeviceGUID: String = ""
+    private(set) var qqDeviceQIMEI36: String = ""
 
     var isQQLoggedIn: Bool {
         qqCredential.isValid
@@ -1463,6 +1469,26 @@ final class AppSettings {
             from: data
            ) {
             qqCredential = stored
+        }
+        let storedDeviceGUID = defaults.string(
+            forKey: Key.qqDeviceGUID
+        ) ?? ""
+        if storedDeviceGUID.isEmpty {
+            let generated = QQDeviceIdentity.makeGUID()
+            qqDeviceGUID = generated
+            defaults.set(generated, forKey: Key.qqDeviceGUID)
+        } else {
+            qqDeviceGUID = storedDeviceGUID
+        }
+        let storedQIMEI = defaults.string(
+            forKey: Key.qqDeviceQIMEI36
+        ) ?? ""
+        if storedQIMEI.isEmpty {
+            let generated = QQDeviceIdentity.makeQIMEI36()
+            qqDeviceQIMEI36 = generated
+            defaults.set(generated, forKey: Key.qqDeviceQIMEI36)
+        } else {
+            qqDeviceQIMEI36 = storedQIMEI
         }
         quality = MusicQuality(rawValue: defaults.string(forKey: Key.quality) ?? "") ?? .high
         var storedTargets: [MusicQuality: MusicQuality] = [:]

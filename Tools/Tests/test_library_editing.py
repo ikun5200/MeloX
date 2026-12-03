@@ -96,6 +96,7 @@ enum APIError: LocalizedError {
     func subscribedAlbums() async throws -> [Album] { [] }
     func subscribedArtists() async throws -> [Artist] { [] }
     func recentSongs() async throws -> [Song] { [] }
+    func verifyQQAccountSessionOncePerLaunch() async {}
     func sourceLikedSongsPage(offset: Int = 0, limit: Int = 100) async throws -> SongCollectionPage {
         let songs = songsByAccount[accountScope] ?? []
         pageOffsets.append(offset)

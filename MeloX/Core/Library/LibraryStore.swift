@@ -233,6 +233,9 @@ final class LibraryStore {
             guard isCurrentRefresh(cookie) else { return }
         }
         loadFavoriteSongOrder(accountScope: cookie)
+        // 会话被服务器端作废时接口可能只返回空列表（没有错误码）；
+        // 启动后校验一次会话身份，失败则提示重新登录。
+        Task { await api.verifyQQAccountSessionOncePerLaunch() }
         phase = .loading
         errorMessage = nil
         favoriteSongsLoadMoreError = nil

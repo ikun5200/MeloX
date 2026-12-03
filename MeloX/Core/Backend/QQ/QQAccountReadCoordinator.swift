@@ -21,12 +21,18 @@ final class QQAccountReadCoordinator {
         requiresRelogin = false
     }
 
+    /// 由会话身份校验发现续期结果或现有会话没有账号身份时调用。
+    func markRequiresRelogin() {
+        requiresRelogin = true
+    }
+
     /// Only idempotent reads belong here. Writes must not be replayed when
     /// a response was lost after the service may already have accepted them.
     func read<Value>(
         currentCredential: @MainActor () -> QQCredential,
         refresh: @escaping @MainActor (QQCredential) async throws -> QQCredential,
         saveCredential: @MainActor (QQCredential) -> Void,
+        validateSession: (@MainActor (QQCredential) async throws -> Bool)? = nil,
         operation: @MainActor (QQCredential) async throws -> Value
     ) async throws -> Value {
         let original = currentCredential()
@@ -34,12 +40,13 @@ final class QQAccountReadCoordinator {
         guard !requiresRelogin else { throw QQMusicError.credentialExpired(code: 1000) }
         let readGeneration = generation
         var credential = original
-        if credential.isExpired {
+        if credential.needsProactiveRenewal {
             credential = try await renew(
                 expected: credential,
                 currentCredential: currentCredential,
                 refresh: refresh,
-                saveCredential: saveCredential
+                saveCredential: saveCredential,
+                validateSession: validateSession
             )
         }
         do {
@@ -52,7 +59,8 @@ final class QQAccountReadCoordinator {
                 expected: credential,
                 currentCredential: currentCredential,
                 refresh: refresh,
-                saveCredential: saveCredential
+                saveCredential: saveCredential,
+                validateSession: validateSession
             )
             // One retry, not a loop. A second refusal requires user action.
             do {
@@ -71,7 +79,8 @@ final class QQAccountReadCoordinator {
         expected: QQCredential? = nil,
         currentCredential: @MainActor () -> QQCredential,
         refresh: @escaping @MainActor (QQCredential) async throws -> QQCredential,
-        saveCredential: @MainActor (QQCredential) -> Void
+        saveCredential: @MainActor (QQCredential) -> Void,
+        validateSession: (@MainActor (QQCredential) async throws -> Bool)? = nil
     ) async throws -> QQCredential {
         let original = expected ?? currentCredential()
         guard original.isValid else { throw QQMusicError.notLoggedIn }
@@ -102,6 +111,13 @@ final class QQAccountReadCoordinator {
             guard updated.isValid, updated.musicID == original.musicID else {
                 requiresRelogin = true
                 throw QQMusicError.incompleteCredential
+            }
+            // 刷新成功不代表会话还有账号身份：过期太久再刷新会得到
+            // 一个能通过校验、但没有用户数据的空会话。先验证再保存，
+            // 空会话时不覆盖旧凭据，等用户重新登录。
+            if let validateSession, (try? await validateSession(updated)) == false {
+                requiresRelogin = true
+                throw QQMusicError.credentialExpired(code: 1000)
             }
             if currentCredential() == original { saveCredential(updated) }
             requiresRelogin = false

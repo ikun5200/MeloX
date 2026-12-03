@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCES = [
     "MeloX/Core/Backend/QQ/QQMusicClient.swift",
     "MeloX/Core/Backend/QQ/QQCredential.swift",
+    "MeloX/Core/Backend/QQ/QQDeviceIdentity.swift",
     "MeloX/Core/Backend/QQ/QQMusicError.swift",
     "MeloX/Core/Backend/QQ/QQLoginService.swift",
     "MeloX/Core/Backend/QQ/QQAccountReadCoordinator.swift",
@@ -192,7 +193,67 @@ import Foundation
         catch is CancellationError { }
         precondition(switchedBox.credential.musicID == 456 && switchedBox.credential.musicKey == "other-account")
 
-        print("QQ account error mapping, shared renewal, retry bound, expiry, missing refresh, timeout, and account switch checks passed")
+        // Renewal starts before the key expires: QQ keys live 3 days.
+        let now = Int(Date().timeIntervalSince1970)
+        var soon = QQCredential(musicID: 123, musicKey: "key")
+        soon.keyExpiresIn = 259_200
+        soon.musicKeyCreateTime = now - (259_200 - 7 * 3_600)
+        precondition(soon.needsProactiveRenewal)
+        var fresh = soon
+        fresh.musicKeyCreateTime = now - 3_600
+        precondition(!fresh.needsProactiveRenewal)
+        var noExpiry = QQCredential(musicID: 123, musicKey: "key")
+        noExpiry.keyExpiresIn = 0
+        precondition(!noExpiry.needsProactiveRenewal)
+
+        // A renewal that yields a session without identity must not be saved
+        // and must ask for a sign-in instead.
+        let hollow = QQAccountReadCoordinator()
+        let hollowBox = CredentialBox()
+        hollowBox.credential.keyExpiresIn = 259_200
+        hollowBox.credential.musicKeyCreateTime = now - (259_200 - 60)
+        let originalHollow = hollowBox.credential
+        var saves = 0
+        do {
+            _ = try await hollow.read(currentCredential: { hollowBox.credential }, refresh: { try await hollowBox.refresh($0) }, saveCredential: { _ in saves += 1 }, validateSession: { _ in false }, operation: { try hollowBox.read($0) })
+            preconditionFailure("hollow renewal should fail")
+        } catch let error as QQMusicError { precondition(error.isAuthenticationFailure) }
+        precondition(hollow.requiresRelogin && saves == 0 && hollowBox.credential == originalHollow)
+
+        // Missing fields in a refresh response are taken from the old credential.
+        var refreshed = QQCredential(musicID: 123, musicKey: "new-key")
+        refreshed.keyExpiresIn = 259_200
+        refreshed.musicKeyCreateTime = now
+        var previous = QQCredential(musicID: 123, musicKey: "old-key")
+        previous.refreshKey = "R"
+        previous.refreshToken = "T"
+        previous.encryptUIN = "E"
+        previous.nickName = "N"
+        previous.avatarURL = "A"
+        previous.loginType = 2
+        let merged = refreshed.mergingMissingFields(from: previous)
+        precondition(merged.refreshKey == "R" && merged.refreshToken == "T")
+        precondition(merged.encryptUIN == "E" && merged.nickName == "N" && merged.avatarURL == "A")
+        precondition(merged.loginType == 2 && merged.musicKey == "new-key")
+        let otherAccount = QQCredential(musicID: 456, musicKey: "x")
+        precondition(otherAccount.mergingMissingFields(from: previous).nickName == "")
+
+        // Old saved credentials lack the newer fields and must still decode:
+        // a failed decode used to look like a signed-out account.
+        let legacyJSON = """
+        {"musicid": 123, "musickey": "legacy-key", "refresh_key": "R", "refresh_token": "T",
+         "expired_at": 1800957483, "musickeyCreateTime": 1795773483, "keyExpiresIn": 259200,
+         "loginType": 2, "encryptUin": "E"}
+        """.data(using: .utf8)!
+        let legacy = try JSONDecoder().decode(QQCredential.self, from: legacyJSON)
+        precondition(legacy.musicID == 123 && legacy.musicKey == "legacy-key")
+        precondition(legacy.refreshKey == "R" && legacy.loginType == 2)
+        precondition(legacy.unionID.isEmpty && legacy.strMusicID.isEmpty && legacy.nickName.isEmpty)
+        let reencoded = try JSONEncoder().encode(legacy)
+        let reloaded = try JSONDecoder().decode(QQCredential.self, from: reencoded)
+        precondition(reloaded == legacy)
+
+        print("QQ account error mapping, shared renewal, retry bound, expiry margin, hollow-session refusal, credential merge, legacy decode, timeout, and account switch checks passed")
     }
 }
 '''

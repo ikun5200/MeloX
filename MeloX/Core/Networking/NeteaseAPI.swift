@@ -71,6 +71,7 @@ final class NeteaseAPI {
 
     @ObservationIgnored
     let qqAccountReads = QQAccountReadCoordinator()
+    @ObservationIgnored var didVerifyQQAccountSession = false
 
     @ObservationIgnored
     let qqLoginService: QQLoginService
@@ -128,14 +129,20 @@ final class NeteaseAPI {
     ) {
         self.settings = settings
         self.resolver = resolver
-        qqLoginService = QQLoginService(session: session)
+        qqLoginService = QQLoginService(
+            session: session,
+            deviceGUID: settings.qqDeviceGUID,
+            deviceQIMEI36: settings.qqDeviceQIMEI36
+        )
         pageContentCache = PageContentCache(settings: settings)
         client = NeteaseDirectClient(settings: settings, session: session)
         qq = QQMusicClient(
             session: session,
             credential: settings.qqCredential.isValid
                 ? settings.qqCredential
-                : nil
+                : nil,
+            guid: settings.qqDeviceGUID,
+            qimei36: settings.qqDeviceQIMEI36
         )
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let isCellular = path.usesInterfaceType(.cellular)

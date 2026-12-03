@@ -73,10 +73,18 @@ final class QQLoginService {
     private let session: URLSession
     private let cookieStorage: HTTPCookieStorage
     private let ownsSession: Bool
+    private let deviceGUID: String
+    private let deviceQIMEI36: String
     private let userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
-    init(session injectedSession: URLSession? = nil) {
+    init(
+        session injectedSession: URLSession? = nil,
+        deviceGUID: String = QQDeviceIdentity.makeGUID(),
+        deviceQIMEI36: String = QQDeviceIdentity.makeQIMEI36()
+    ) {
+        self.deviceGUID = deviceGUID
+        self.deviceQIMEI36 = deviceQIMEI36
         if let injectedSession {
             session = injectedSession
             cookieStorage = injectedSession.configuration.httpCookieStorage ?? .shared
@@ -408,17 +416,38 @@ final class QQLoginService {
               !credential.refreshToken.isEmpty else {
             throw QQLoginError.missingCredential
         }
+        // 与参考实现的 refresh_credential 对齐：带齐 openid / access_token /
+        // musickey / str_musicid / loginMode，并让 comm 携带当前账号与旧
+        // authst——缺这些时服务器可能发一个没有账号身份的 key。
+        var parameter: [String: Any] = [
+            "openid": credential.openID,
+            "access_token": credential.accessToken,
+            "refresh_token": credential.refreshToken,
+            "expired_in": credential.expiredAt,
+            "musicid": credential.musicID,
+            "musickey": credential.musicKey,
+            "refresh_key": credential.refreshKey,
+            "loginMode": 2,
+        ]
+        let strMusicID = credential.strMusicID.isEmpty
+            ? String(credential.musicID)
+            : credential.strMusicID
+        parameter["str_musicid"] = strMusicID
+        if !credential.unionID.isEmpty {
+            parameter["unionid"] = credential.unionID
+        }
         let payload = try await loginCGI(
             module: "music.login.LoginServer",
             method: "Login",
-            parameter: [
-                "refresh_key": credential.refreshKey,
-                "refresh_token": credential.refreshToken,
-                "musicid": credential.musicID,
-            ],
-            comm: ["tmeLoginType": credential.loginType]
+            parameter: parameter,
+            comm: [
+                "tmeLoginType": credential.loginType,
+                "qq": String(credential.musicID),
+                "authst": credential.musicKey,
+            ]
         )
-        return try Self.credential(from: payload.merged)
+        let refreshed = try Self.credential(from: payload.merged)
+        return refreshed.mergingMissingFields(from: credential)
     }
 
     // MARK: - Authorization
@@ -545,25 +574,17 @@ final class QQLoginService {
         comm: [String: Any],
         allowsErrorCodes: Bool = false
     ) async throws -> LoginCGIResult {
-        let guid = UUID().uuidString
-            .replacingOccurrences(of: "-", with: "")
-            .lowercased()
-        let qimeiSuffix = String(
-            format: "%04x",
-            UInt16.random(in: 0...UInt16.max)
-        )
         var baseComm: [String: Any] = [
             "ct": 11,
             "cv": "20090008",
             "v": "20090008",
             "chid": "10003505",
-            "qq": guid,
             "tmeAppID": "qqmusic",
-            "traceid": "10002_\(guid)_\(Int(Date().timeIntervalSince1970))",
-            "QIMEI36": String((guid + qimeiSuffix).prefix(36)),
-            "OpenUDID": guid,
-            "udid": guid,
-            "aid": String(guid.prefix(16)),
+            "traceid": "10002_\(deviceGUID)_\(Int(Date().timeIntervalSince1970))",
+            "QIMEI36": deviceQIMEI36,
+            "OpenUDID": deviceGUID,
+            "udid": deviceGUID,
+            "aid": String(deviceGUID.prefix(16)),
             "os_ver": "15",
             "phonetype": "iPhone",
         ]
@@ -694,22 +715,33 @@ final class QQLoginService {
         }
 
         let inferredLoginType = musicKey.hasPrefix("W_X") ? 1 : 2
-        return QQCredential(
-            musicID: musicID,
-            musicKey: musicKey,
-            refreshKey: string(payload["refresh_key"]) ?? "",
-            refreshToken: string(payload["refresh_token"]) ?? "",
-            openID: string(payload["openid"]) ?? "",
-            accessToken: string(payload["access_token"]) ?? "",
-            encryptUIN: string(payload["encryptUin"])
-                ?? string(payload["encrypt_uin"])
-                ?? string(payload["encryptuin"])
-                ?? "",
-            loginType: int(payload["loginType"]) ?? inferredLoginType,
-            expiredAt: int(payload["expired_at"]) ?? 0,
-            musicKeyCreateTime: int(payload["musickeyCreateTime"]) ?? 0,
-            keyExpiresIn: int(payload["keyExpiresIn"]) ?? 0
-        )
+        var credential = QQCredential()
+        credential.musicID = musicID
+        credential.musicKey = musicKey
+        credential.refreshKey = string(payload["refresh_key"]) ?? ""
+        credential.refreshToken = string(payload["refresh_token"]) ?? ""
+        credential.openID = string(payload["openid"]) ?? ""
+        credential.accessToken = string(payload["access_token"]) ?? ""
+        credential.unionID = string(payload["unionid"]) ?? ""
+        credential.strMusicID = string(payload["str_musicid"])
+            ?? string(payload["strMusicId"]) ?? ""
+        credential.encryptUIN = string(payload["encryptUin"])
+            ?? string(payload["encrypt_uin"])
+            ?? string(payload["encryptuin"])
+            ?? ""
+        credential.loginType = int(payload["loginType"]) ?? inferredLoginType
+        credential.expiredAt = int(payload["expired_at"]) ?? 0
+        credential.musicKeyCreateTime = int(payload["musickeyCreateTime"]) ?? 0
+        credential.keyExpiresIn = int(payload["keyExpiresIn"]) ?? 0
+        // 登录与刷新响应里的昵称字段是 `nick`，头像在 `logo`。
+        credential.nickName = string(payload["nick"])
+            ?? string(payload["nickName"]) ?? ""
+        credential.avatarURL = string(payload["avatarURL"])
+            ?? string(payload["logo"])
+            ?? string(payload["headurl"])
+            ?? string(payload["headUrl"])
+            ?? ""
+        return credential
     }
 
     private static func parseQQCallback(

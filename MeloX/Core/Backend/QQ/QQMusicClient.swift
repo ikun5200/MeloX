@@ -760,6 +760,28 @@ nonisolated struct QQMusicClient: @unchecked Sendable {
         )
     }
 
+    /// 会话是否真的带着账号身份。
+    ///
+    /// 续期出来的空会话对 `GetLoginUserInfo` 也返回 code 0，但只有访客
+    /// 字段，没有 uin / 昵称 / 头像；此时界面应当提示重新登录，而不是
+    /// 展示一个空音乐库。
+    func accountSessionIsAuthenticated() async throws -> Bool {
+        _ = try requireCredential()
+        let data = try await authenticatedCall(
+            module: "music.UserInfo.userInfoServer",
+            method: "GetLoginUserInfo",
+            parameter: [:]
+        )
+        let identityKeys = [
+            "uin", "musicid", "musicId", "nick", "nickname",
+            "headurl", "headUrl", "avatar",
+        ]
+        return identityKeys.contains { key in
+            guard let value = Self.string(data[key]) else { return false }
+            return !value.isEmpty
+        }
+    }
+
     // MARK: - Account library
 
     private static let likedSongsDirid = 201
@@ -1407,20 +1429,11 @@ nonisolated struct QQMusicClient: @unchecked Sendable {
     // MARK: - Identifiers
 
     private static func makeGUID() -> String {
-        UUID().uuidString
-            .replacingOccurrences(of: "-", with: "")
-            .lowercased()
+        QQDeviceIdentity.makeGUID()
     }
 
     private static func makeQIMEI36() -> String {
-        let base = UUID().uuidString
-            .replacingOccurrences(of: "-", with: "")
-            .lowercased()
-        let suffix = String(
-            format: "%04x",
-            UInt16.random(in: 0...UInt16.max)
-        )
-        return String((base + suffix).prefix(36))
+        QQDeviceIdentity.makeQIMEI36()
     }
 
     private static func makeSearchID() -> String {
