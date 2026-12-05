@@ -1134,8 +1134,37 @@ nonisolated struct QQMusicClient: @unchecked Sendable {
         limit: Int,
         page: Int
     ) async throws -> [QQSearchSong] {
+        do {
+            let songs = try await webSearchSongs(
+                query: query,
+                limit: limit,
+                page: page
+            )
+            rigTrace("search", "songs page=\(page) count=\(songs.count)")
+            return songs
+        } catch {
+            // client_search_cp（旧接口）已经返回 HTTP 500；search_for_qq_cp
+            // 仍然可用且条目结构相同。两者都失效时再试登录态的移动搜索。
+            rigTrace("search", "songs web failed; trying mobile")
+            let items = try await mobileSearchItems(
+                query: query,
+                kind: .songs,
+                limit: limit,
+                page: page
+            )
+            let songs = QQMusicSearchParser.songs(items)
+            if !songs.isEmpty { return songs }
+            throw error
+        }
+    }
+
+    private func webSearchSongs(
+        query: String,
+        limit: Int,
+        page: Int
+    ) async throws -> [QQSearchSong] {
         guard var components = URLComponents(
-            string: "https://c.y.qq.com/soso/fcgi-bin/client_search_cp"
+            string: "https://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp"
         ) else {
             throw QQMusicError.invalidResponse
         }
